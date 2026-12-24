@@ -148,6 +148,11 @@ This also disables [subagent memory](https://code.claude.com/docs/en/sub-agents#
 including the auditor's operational notes. Keep reusable procedures in the checked-in
 guidance. Quota probes, consolidation, Codex and interactive sessions keep their usual settings.
 
+A Claude run never moves to another model, even when the caller's settings would switch. If its
+model is unavailable, overloaded or flags a request, that session or subagent fails, and a run
+that ends this way is held. The consolidation compares lanes as independent models, so a report
+finished by another model would count as evidence from the wrong one.
+
 The runner dispatches a pair only when it has no report, no `<skill>-*` workstream files and no
 record, and it banks one whose report says `complete` unless the manifest records another outcome.
 Everything else is held: an unfinished or unclassified report, and an `in-progress`, `failed`,

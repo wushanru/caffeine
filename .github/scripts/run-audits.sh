@@ -17,7 +17,7 @@
 # are held for reconciliation, preserving their findings and coverage limits. A held run stays
 # held until --release records that it was reconciled; audit-output.md §Batch runner says when.
 #
-# Lanes. Claude lanes run SEQUENTIALLY against each other because a Fable or Opus audit draws on
+# Lanes. Claude lanes run SEQUENTIALLY against each other because a Mythos or Opus audit draws on
 # the same quota pool as an interactive session, and a mid-run exhaustion breaks the audit rather
 # than pausing it. The Codex lane draws on a separate pool, so it normally runs in parallel.
 # Selecting audit-jit serializes all lanes in this invocation to isolate its measurements.
@@ -99,8 +99,9 @@ SKILLS_DEFAULT=(
 )
 
 # lane := <report-dir>|<engine>|<model>|<effort>
+# The CLI has no alias for Mythos, so its lane names a version. Update it when a new one ships.
 LANES_DEFAULT=(
-  "fable|claude|fable|max"
+  "mythos|claude|claude-mythos-5-2|max"
   "opus|claude|opus|max"
   "gpt-astra|codex||ultra"
 )
@@ -134,6 +135,10 @@ export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING
 # context as a cache write.
 export CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL="${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:-1h}"
 
+# Use the whole context window. A 1M model otherwise compacts near 400K tokens, unless the user
+# saved a size for that exact version.
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-1000000}"
+
 DRY_RUN=0; SMOKE=0; CONSOLIDATE_ONLY=0; NO_CONSOLIDATE=0; STATUS_ONLY=0; RELEASE=""
 LANES=("${LANES_DEFAULT[@]}"); SKILLS=("${SKILLS_DEFAULT[@]}")
 
@@ -157,7 +162,7 @@ while [ $# -gt 0 ]; do
       for w in "${want[@]}"; do
         for l in "${LANES_DEFAULT[@]}"; do [ "${l%%|*}" = "$w" ] && sel+=("$l"); done
       done
-      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: fable, opus, gpt-astra)"
+      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: ${LANES_DEFAULT[*]%%|*})"
       LANES=("${sel[@]}") ;;
     --skills)
       [ $# -ge 2 ] || die "--skills needs a value"
@@ -413,6 +418,7 @@ release_runs() {
 #
 # Weekly limits are per model and reported as "Current week (Fable): 98% used". A bucket labelled
 # with a model name gates ONLY that model -- Fable being exhausted must not stall the Opus lane.
+# Mythos has no bucket of its own and draws on the one labelled Fable.
 # A "Current week (all models):" or unlabelled "Current week:" bucket is a shared limit and gates
 # every model. Only a bucket at or above the threshold can delay a run.
 usage_probe() {
@@ -428,9 +434,10 @@ sess = max([int(m) for m in re.findall(r"Current session:\s*(\d+)%", t)] or [0])
 
 # Only a bucket that applies to this model counts. A shared bucket applies to all.
 model = os.environ.get("MODEL", "").strip().lower()
+models = [model, "fable"] if "mythos" in model else [model]
 def applies(name):
     shared = not name or name.startswith("all")
-    return shared or bool(model and (model in name or name in model))
+    return shared or any(m and (m in name or name in m) for m in models)
 limit = int(os.environ.get("LIMIT_PCT", "90"))
 
 months = {n: i for i, n in enumerate(
@@ -565,10 +572,13 @@ stream_view() {
 
 run_claude() {
   local lane=$1 skill=$2 model=$3 effort=$4 out=$5
+  # A lane's report has to come from its own model. If that model is unavailable, overloaded or
+  # flags a request, fail rather than continue on another as the caller's settings may allow.
+  local own_model='{"fallbackModel": [], "switchModelsOnFlag": false}'
   # No audit calls an MCP server. Keep the caller's connectors out of an unattended session
   # that bypasses permission prompts.
-  local -a cmd=(claude -p "/$skill"
-                 --model "$model" --effort "$effort"
+  local -a cmd=(env CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 claude -p "/$skill"
+                 --model "$model" --effort "$effort" --settings "$own_model"
                  --permission-mode bypassPermissions --strict-mcp-config
                  --output-format stream-json --verbose)
   # Keep past audit outcomes out of discovery. Consolidation uses the caller's settings.
@@ -936,7 +946,7 @@ banked=$(banked_count)
 log "plan: ${#LANES[@]} lanes x ${#SKILLS[@]} skills = $TOTAL_RUNS runs; $banked banked, $((TOTAL_RUNS - banked)) outstanding"
 for spec in "${LANES[@]}"; do
   IFS='|' read -r lane engine model effort <<< "$spec"
-  printf '  %-14s %-7s %-7s %s\n' "$lane" "$engine" "${model:-—}" "$effort"
+  printf '  %-14s %-7s %-18s %s\n' "$lane" "$engine" "${model:-—}" "$effort"
 done
 
 if [ "$DRY_RUN" = 1 ]; then

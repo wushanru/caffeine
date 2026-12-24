@@ -168,6 +168,9 @@ Current week (Fable): 98% used"                                       "4 0 0 0"
 MODEL=opus  u "opus sees its own weekly"   "Current session: 4% used
 Current week (Fable): 98% used
 Current week (Opus): 87% used"                                        "4 87 0 0"
+MODEL=claude-mythos-5-2 u "mythos draws on the fable weekly" "Current session: 4% used
+Current week (Fable): 98% used
+Current week (Opus): 99% used"                                        "4 98 0 0"
 MODEL=opus  u "unlabelled weekly gates all" "Current session: 4% used
 Current week: 91% used"                                               "4 91 0 0"
 # The shared weekly bucket now carries its own label and still gates every lane.
@@ -317,6 +320,16 @@ mcp_scope() (
   grep -q -e '--strict-mcp-config' "$LOG_ROOT"/consolidate.log.*
 )
 check "quota probe, audits and consolidation skip the caller's MCP servers" mcp_scope
+
+printf '%s\n' "-- a run stays on its lane's model --"
+model_scope() (
+  env() { printf '%s\n' "$1"; shift; "$@"; }
+  claude() { while [ $# -gt 1 ]; do [ "$1" = --settings ] && printf '%s\n' "$2"; shift; done; }
+  run_claude opus audit-jmm opus max "$D/model" || exit 1
+  grep -qx CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 "$D/model" || exit 1
+  eq "$(grep '^{' "$D/model" | jq -c '[.fallbackModel, .switchModelsOnFlag]')" '[[],false]'
+)
+check "an audit overrides settings that would switch its model" model_scope
 
 quota_retry_wait() (
   fresh
